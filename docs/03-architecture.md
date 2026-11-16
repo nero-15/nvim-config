@@ -53,7 +53,7 @@ flowchart TD
 | ファイル | ドメイン | 要求 |
 |----------|----------|------|
 | `ui.lua` | テーマ・ステータスライン（worktree 名・Claude の状態）・アイコン | R-14 |
-| `snacks.lua` | ピッカー・エクスプローラー・ダッシュボード・画像・通知・切り替え | R-01, R-02, R-05 |
+| `snacks.lua` | ピッカー・エクスプローラー・ダッシュボード・画像・通知・切り替え | R-01, R-02, R-05, R-16 |
 | `whichkey.lua` | Leader グループの地図 | R-11 |
 | `navigation.lua` | oil・flash・harpoon・セッション・servery | R-10, R-12 |
 | `coding.lua` | 補完・テキストオブジェクト・編集の増幅 | R-12 |

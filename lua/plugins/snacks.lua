@@ -6,6 +6,17 @@
 -- エージェントの worktree と依存物は検索対象から外す (R-05)
 local EXCLUDE = { ".git", "node_modules", ".claude/worktrees", ".next", "dist", "coverage", "test-results" }
 
+-- エクスプローラーはプロジェクトにあるものを隠さない (R-16)。出さないのは中を見る用のない 2 つだけ
+local EXPLORER_EXCLUDE = { ".git", ".DS_Store" }
+
+-- 木の表示は全部見せ、文字を打って絞り込むときだけ依存物と他の worktree の中身を外す (R-05)
+local function explorer_finder(opts, ctx)
+  if not ctx.filter:is_empty() then
+    opts = vim.tbl_extend("force", opts, { exclude = vim.list_extend(vim.deepcopy(EXPLORER_EXCLUDE), EXCLUDE) })
+  end
+  return require("snacks.picker.source.explorer").explorer(opts, ctx)
+end
+
 local function pick(source, opts)
   return function()
     Snacks.picker[source](opts)
@@ -36,7 +47,16 @@ return {
         sources = {
           files = { hidden = true, exclude = EXCLUDE },
           grep = { hidden = true, exclude = EXCLUDE },
-          explorer = { hidden = true, exclude = vim.list_extend({ ".DS_Store" }, EXCLUDE) },
+          explorer = {
+            hidden = true,
+            ignored = true, -- Git が無視するもの (.env・生成物・依存物) は薄い色で出す。I で隠す
+            exclude = EXPLORER_EXCLUDE,
+            finder = explorer_finder,
+            -- ドットファイルは普通のファイルと同じ色にする。薄い色は「Git が無視している」の意味だけに使う
+            transform = function(item)
+              item.hidden = false
+            end,
+          },
         },
       },
       dashboard = {

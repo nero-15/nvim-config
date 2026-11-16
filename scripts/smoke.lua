@@ -225,6 +225,46 @@ test("verify errorformat parses go / tsc output", function()
 end)
 
 -- ── キーマップ (R-11: which-key から辿れる) ──
+-- ── エクスプローラー: ドットファイルと Git が無視するファイルの見せ方 (R-16) ──
+test("explorer shows dotfiles normally and ignored files dimmed", function()
+  if vim.fn.executable("git") == 0 then return end
+  local dir = vim.uv.fs_realpath(tmpdir({
+    [".gitignore"] = "secret.env\nbuild/\nnode_modules/",
+    [".hidden.md"] = "x", ["secret.env"] = "x", ["build/out.txt"] = "x",
+    ["node_modules/pkg/needle.js"] = "x", ["src/needle.lua"] = "x", [".DS_Store"] = "x",
+  }))
+  assert(vim.system({ "git", "init", "-q" }, { cwd = dir }):wait(5000).code == 0, "git init failed")
+  local picker = Snacks.explorer({ cwd = dir })
+  local function items()
+    local found = {}
+    for _, item in ipairs(picker.finder.items) do found[item.file:sub(#dir + 2)] = item end
+    return found
+  end
+  local ok, err = pcall(function()
+    -- Git の無視判定は非同期で届く
+    assert(vim.wait(5000, function() return (items()["secret.env"] or {}).ignored == true end, 20),
+      "ignored file is not listed as ignored: " .. vim.inspect(vim.tbl_keys(items())))
+    local found = items()
+    assert(found[".hidden.md"] and not found[".hidden.md"].hidden, "dotfile is hidden or dimmed")
+    assert(found[".gitignore"] and not found[".gitignore"].ignored, "tracked dotfile is marked ignored")
+    assert(found["build"] and found["build"].ignored, "ignored directory is not listed as ignored")
+    assert(found["node_modules"] and found["node_modules"].ignored, "node_modules is not listed")
+    assert(not found[".git"] and not found[".DS_Store"], ".git / .DS_Store must stay out")
+    if vim.fn.executable("fd") == 1 then
+      -- 絞り込み（検索）では依存物の中身を混ぜない (R-05)
+      picker.input:set("needle")
+      assert(vim.wait(5000, function() return items()["src/needle.lua"] ~= nil and not picker:is_active() end, 20),
+        "search did not find the project file")
+      assert(not items()["node_modules/pkg/needle.js"], "search leaked into node_modules")
+      picker.input:set("secret")
+      assert(vim.wait(5000, function() return items()["secret.env"] ~= nil end, 20), "search hides ignored files")
+    end
+  end)
+  picker:close()
+  vim.fn.delete(dir, "rf")
+  assert(ok, err)
+end)
+
 test("leader keymaps are registered", function()
   local want = { " ss", " st", " vc", " vv", " gw", " gd", " ac", " an", " aw", " aW", " av", " mp", " ff", " e", " u", " rr" }
   local have = {}
