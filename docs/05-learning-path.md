@@ -48,7 +48,8 @@ Vim の操作は **「動詞 + 対象」** の組み合わせ。覚えるのは�
 - Markdown: `<Space>mo` 見出し一覧、`]]` / `[[` 見出し間の移動、`<Space>mx` チェックボックス
 - 雛形: Insert モードで `spec` / `adr` / `plan` / `mflow` などを入力して補完から選ぶ
 - 図: Ghostty ならそのまま表示。ブラウザで見るなら `<Space>mp`
-- レビュー: `<Space>gd`（全体）→ `]h` で hunk を巡回 → `<Space>ghs` で stage
+- レビュー: `<Space>gn`（前回見たところから）→ 気になる行で `<Space>gc`（指摘）→ `<Space>gC` で担当の Claude へ
+- 確定: `<Space>gd`（全体）→ `]h` で hunk を巡回 → `<Space>ghs` で stage
 - 日常の確認: `<Space>vc`（`:Check`）、全体検証: `<Space>vv`（`:Verify`）→ 赤なら `]q` で直接飛ぶ、`<Space>av` で Claude へ返す
 - 並走: `<Space>aW`（新しい worktree で Claude）→ ステータスラインの `!`（判断待ち）`✓`（完了）を見て `<Space>aw` で移動
 

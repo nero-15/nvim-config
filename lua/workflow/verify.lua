@@ -92,7 +92,7 @@ local function head(root)
   return ok and result and result[1] or nil
 end
 
-local TREE_ID = project.CONFIG .. "/scripts/tree-id.sh"
+local TREE_ID = project.TREE_ID
 
 --- 作業木の内容の ID (未コミット・未追跡を含む)。git の外や失敗時は nil を渡す
 ---@param root string

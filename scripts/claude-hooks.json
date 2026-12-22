@@ -60,6 +60,30 @@
         ]
       }
     ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$NVIM_AGENT_SIGNAL\" ]; then sh \"$NVIM_AGENT_SIGNAL\" StopFailure; fi",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$NVIM_AGENT_SIGNAL\" ]; then sh \"$NVIM_AGENT_SIGNAL\" Interrupt; fi",
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [

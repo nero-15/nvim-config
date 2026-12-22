@@ -150,14 +150,20 @@ local ok, err = xpcall(function()
   assert(not table.concat(notifications, '\n'):find('green ✓', 1, true), 'changed content reported green')
 
   -- A red result can be handed to Claude: inserted, not submitted, pointing at the saved log.
-  local sent = {}
-  package.loaded['claudecode.terminal'] = {
-    get_active_terminal_bufnr = function() return 1 end,
-    send_to_terminal = function(text, opts) sent[#sent + 1] = { text = text, opts = opts }; return true end,
-  }
+  -- メインの Claude の代わりに、届いたバイト列をそのまま書き出す端末を置く。
+  local received = temp .. '/received'
+  local function sent() return vim.uv.fs_stat(received) and table.concat(vim.fn.readfile(received, 'b'), '\n') or '' end
+  vim.cmd('tabnew')
+  local claude_job = vim.fn.jobstart({ 'sh', '-c', 'stty raw -echo; echo ready; exec cat > "$1"', 'sh', received }, { term = true })
+  local claude_buf = vim.api.nvim_get_current_buf()
+  vim.b[claude_buf].claude_slot = 'main'
+  assert(vim.wait(5000, function()
+    return vim.uv.fs_stat(received) and vim.api.nvim_buf_get_lines(claude_buf, 0, 1, false)[1] == 'ready'
+  end, 10), 'fixture terminal failed')
+  vim.cmd('tabprevious')
   notifications = {}
   verify.send_to_claude()
-  eq(#sent, 0)
+  eq(sent(), '')
   assert(table.concat(notifications, '\n'):find('exit 0', 1, true), 'green result should explain there is nothing to send')
   write(a .. '/scripts/verify.sh', { "echo 'src/main.go:1:1: boom'", 'exit 3' })
   notifications = {}
@@ -166,19 +172,21 @@ local ok, err = xpcall(function()
   vim.cmd('silent! cclose')
   context = vim.fn.getqflist({ context = 1 }).context
   verify.send_to_claude()
-  eq(#sent, 1)
-  eq(sent[1].opts.submit, false)
+  assert(vim.wait(5000, function() return sent():sub(-6) == '\27[201~' end, 10), 'nothing was inserted: ' .. sent())
+  eq(vim.api.nvim_get_current_buf(), claude_buf, 'the person lands on the prompt')
+  eq(sent():sub(1, 6), '\27[200~', 'bracketed paste')
   for _, part in ipairs({ 'exit 3', '@' .. context.log_path, 'bash scripts/verify.sh', a }) do
-    assert(sent[1].text:find(part, 1, true), 'prompt lacks ' .. part .. ': ' .. sent[1].text)
+    assert(sent():find(part, 1, true), 'prompt lacks ' .. part .. ': ' .. sent())
   end
-  assert(not sent[1].text:find('\n', 1, true), 'prompt must stay on one line')
+  assert(not sent():find('[\r\n]'), 'the prompt must not be submitted')
   assert(table.concat(vim.fn.readfile(context.log_path), '\n'):find('src/main.go:1:1: boom', 1, true), 'log lacks output')
-  package.loaded['claudecode.terminal'].get_active_terminal_bufnr = function() return nil end
+  vim.fn.jobstop(claude_job)
+  vim.cmd('stopinsert')
+  vim.cmd('silent! bwipeout! ' .. claude_buf)
+  vim.cmd('silent! tabonly!')
   notifications = {}
   verify.send_to_claude()
-  eq(#sent, 1)
   assert(table.concat(notifications, '\n'):find('起動していません', 1, true), 'missing Claude was not explained')
-  package.loaded['claudecode.terminal'] = nil
 
   -- Daily check uses its own command and cannot overlap or stand in for verify.
   write(a .. '/scripts/check.sh', { 'sleep 0.15', 'printf checked > checked' })

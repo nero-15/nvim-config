@@ -39,6 +39,7 @@
                 <Space>sc   CLAUDE.md
     :Worktrees  <Space>gw   worktree 一覧。<CR> タブで開く / <C-d> 差分
                             レビュー / <C-a> そこで Claude を起動
+                            ⚠ は統合すると衝突する相手
     :Check      <Space>vc   日常の検証 (make/pnpm check) → quickfix
     :Verify     <Space>vv   停止条件 (make/pnpm verify) → quickfix
     :VerifyLog  <Space>vl   実行記録 (HEAD・tree ID・終了コード) と全出力
@@ -162,6 +163,11 @@
     CTRL-H/J/K/L  ターミナルからもウィンドウ移動
     <Esc><Esc>  ターミナルモードを抜ける
 
+    <Space>gn   前回見たところからの差分だけをレビュー
+                (:ReviewNew! で同じ起点からもう一度)
+    <Space>gc   その行・選択範囲に指摘を付けて溜める
+    <Space>gC   溜めた指摘をその worktree の Claude の入力欄へ
+                (:ReviewSend! で直前の指摘を渡し直す)
     <Space>gd   作業ツリーの変更をレビュー (codediff)
     <Space>gD   既定ブランチとの差分をレビュー
     <Space>ghs  hunk を stage     <Space>ghr  hunk を戻す

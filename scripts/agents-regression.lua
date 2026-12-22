@@ -34,7 +34,7 @@ local ok, err = xpcall(function()
   local hooks = vim.json.decode(table.concat(vim.fn.readfile(root .. "/scripts/claude-hooks.json"), "\n")).hooks
   local events = vim.tbl_keys(hooks)
   table.sort(events)
-  eq(events, { "Notification", "PostToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit" })
+  eq(events, { "Interrupt", "Notification", "PostToolUse", "SessionEnd", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit" })
   for event, groups in pairs(hooks) do
     local hook = groups[1].hooks[1]
     eq(hook.type, "command")
@@ -68,6 +68,19 @@ local ok, err = xpcall(function()
   agents.signal("main", "Stop", payload({ last_assistant_message = string.rep("長", 200) }))
   eq(state("main"), "done")
   eq(vim.fn.strchars(agents.sessions.main.message), 118, "long message is shortened")
+  -- Esc で止めたら作業中のまま残さず、API エラーで止まったら人を呼ぶ
+  agents.signal("5", "UserPromptSubmit", payload({ cwd = "/work/api" }))
+  local before_interrupt = #notes
+  agents.signal("5", "Interrupt", payload({ source = "user", reason = "stop" }))
+  eq(state("5"), "idle", "an interrupted turn is not still working")
+  eq(#notes, before_interrupt, "stopping it yourself needs no toast")
+  agents.signal("5", "UserPromptSubmit", "")
+  agents.signal("5", "Notification", payload({ notification_type = "elicitation_complete", message = "done" }))
+  eq(state("5"), "working", "informational notifications do not call for a person")
+  agents.signal("5", "StopFailure", payload({ error = "rate_limit", last_assistant_message = "API Error: Rate limit reached" }))
+  eq(state("5"), "waiting")
+  eq(agents.sessions["5"].message, "API Error: Rate limit reached")
+  agents.sessions["5"] = nil
   -- 未知の通知種別は「人を呼んでいる」とみなす
   agents.signal("2", "Notification", payload({ cwd = "/work/web", notification_type = "something_new", message = "?" }))
   eq(state("2"), "waiting")
@@ -168,6 +181,10 @@ local ok, err = xpcall(function()
   -- Stop hook に促されて作業を続けた場合、次のツール実行で作業中へ戻る
   hook("PostToolUse", "7", "{}")
   eq(state("7"), "working", "work continued after a stop must not stay 'done'")
+  hook("Interrupt", "7", '{"source":"user","reason":"stop"}')
+  eq(state("7"), "idle")
+  hook("PostToolUse", "7", "{}")
+  eq(state("7"), "working", "work resumed after an interrupt")
   hook("UserPromptSubmit", "7", "{}")
   assert(not vim.uv.fs_stat(temp .. "/agents/7.waiting"), "a new prompt clears the marker")
   hook("SessionEnd", "7", "{}")

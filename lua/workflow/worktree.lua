@@ -61,11 +61,33 @@ function M.open(path)
   vim.cmd.edit(vim.fn.fnameescape(path))
 end
 
---- 新しいタブで、既定ブランチとの差分をレビューする
+--- root の差分を codediff で開く。codediff が自分でタブを作るので、先に空のタブを開かない。
+--- 開いたタブの cwd を root に合わせ、検証や Claude の対象もその worktree になるようにする
+---@param root string
+---@param revisions string
+---@param on_open? fun(session: table) 画面が実際に開いたあとに呼ぶ (失敗は非同期の通知だけで、例外にならない)
+function M.codediff(root, revisions, on_open)
+  vim.api.nvim_create_autocmd("User", {
+    group = vim.api.nvim_create_augroup("WorkflowCodeDiff", { clear = true }),
+    pattern = "CodeDiffOpen",
+    callback = function(event)
+      local tab = event.data and event.data.tabpage or vim.api.nvim_get_current_tabpage()
+      local session = require("codediff.ui.lifecycle").get_session(tab)
+      if not session or not session.git_root or vim.uv.fs_realpath(session.git_root) ~= vim.uv.fs_realpath(root) then
+        return -- 別に開いた差分
+      end
+      if tab == vim.api.nvim_get_current_tabpage() then vim.cmd.tcd(vim.fn.fnameescape(root)) end
+      if on_open then on_open(session) end
+      return true
+    end,
+  })
+  vim.cmd("CodeDiff --repo " .. vim.fn.fnameescape(root) .. " " .. revisions)
+end
+
+--- 既定ブランチとの差分をレビューする
 ---@param path string
 function M.diff(path)
-  open_tab(path)
-  vim.cmd("CodeDiff " .. project.default_branch(path) .. "...")
+  M.codediff(path, project.default_branch(path) .. "...")
 end
 
 local actions = {
@@ -104,7 +126,7 @@ function M.pick()
     }
   end, worktrees)
 
-  Snacks.picker.pick({
+  local picker = Snacks.picker.pick({
     title = "Worktrees  <CR> 開く / <C-d> 差分レビュー / <C-a> Claude",
     items = items,
     preview = "preview",
@@ -114,6 +136,7 @@ function M.pick()
         { item.label, "Normal" },
         { "  " .. item.branch, "Comment" },
         { item.locked and "  (locked)" or "", "WarningMsg" },
+        { item.conflicts and ("  ⚠ 衝突: " .. item.conflicts) or "", "DiagnosticWarn" },
       }
     end,
     confirm = actions.worktree_open,
@@ -127,6 +150,24 @@ function M.pick()
       },
     },
   })
+
+  -- 一覧はすぐ出し、並走する worktree 同士の衝突予報は後から書き足す (R-19)
+  if #worktrees < 2 then return end
+  require("workflow.conflicts").scan(vim.tbl_map(function(wt) return wt.path end, worktrees), function(found)
+    if not picker or picker.closed or vim.tbl_isempty(found) then return end
+    for _, item in ipairs(items) do
+      local hits = found[item.path]
+      if hits then
+        item.conflicts = table.concat(vim.tbl_map(function(hit) return project.label(hit.path) end, hits), ", ")
+        local lines = { "## ⚠ このまま統合すると衝突するファイル" }
+        for _, hit in ipairs(hits) do
+          for _, file in ipairs(hit.files) do lines[#lines + 1] = "- `" .. file .. "` ← " .. project.label(hit.path) end
+        end
+        item.preview = { text = table.concat(lines, "\n") .. "\n\n" .. item.preview.text, ft = "markdown" }
+      end
+    end
+    picker:find({ refresh = true })
+  end)
 end
 
 return M

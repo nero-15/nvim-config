@@ -10,7 +10,7 @@ slot=${NVIM_CLAUDE_SLOT:-}
 if [ -z "${NVIM:-}" ] || [ -z "$slot" ] || [ -z "$event" ]; then cat >/dev/null 2>&1; exit 0; fi
 case "$slot$event" in *[!A-Za-z0-9_-]*) cat >/dev/null 2>&1; exit 0 ;; esac
 
-# 「次のツール実行で作業中へ戻す」目印。判断待ち (Notification) と応答完了 (Stop) のあとに置く。
+# 「次のツール実行で作業中へ戻す」目印。判断待ち (Notification) と、応答の終わり (Stop / StopFailure / Interrupt) に置く。
 # 作業中の間は目印が無いので、ツール実行ごと (PostToolUse) に Neovim を起こさない。
 # Stop のあとにも置くのは、Stop hook に促されて作業を続けた場合に「完了」のまま残さないため。
 dir=${NVIM_AGENT_DIR:-}
@@ -24,7 +24,7 @@ case "$event" in
     unmark
     payload=""
     ;;
-  Notification|Stop)
+  Notification|Stop|StopFailure|Interrupt)
     payload=$(head -c 60000 2>/dev/null)
     mark
     ;;

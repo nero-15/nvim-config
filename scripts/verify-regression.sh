@@ -1,11 +1,23 @@
 #!/bin/bash
 # R-06/R-21: silent failure・計測欠落を green にしない。実 nvim は起動しない。
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 実作業木を書き換えない: 今の内容（未コミットを含む）の写しを一時リポジトリにして、そこで検証スクリプトを回す。
+# 実作業木に probe を置くと、同時に走る本物の検証の tree ID を変えてしまう。
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/verify-regression.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+mkdir "$WORK/repo"
+(cd "$SOURCE" && git ls-files -coz --exclude-standard -- ':!.claude/worktrees' \
+  | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done | tar --null -T - -cf -) | tar -xf - -C "$WORK/repo"
+ROOT="$(cd "$WORK/repo" && pwd)"
+git -C "$ROOT" init -q
+git -C "$ROOT" add -A
+git -C "$ROOT" -c user.name=verify -c user.email=verify@example.invalid commit -qm fixture
 export VERIFY_FIXTURE_ROOT="$ROOT"
 nvim() {
   [ "$(readlink "$XDG_CONFIG_HOME/nvim")" = "$VERIFY_FIXTURE_ROOT" ] || return 99
   case "$*" in
+    *smoke.lua*) [ "$VERIFY_FIXTURE_MODE" != smoke-failure ]; return ;;
     *--clean*|*-c*) return 0 ;;
   esac
   [ "$VERIFY_FIXTURE_MODE" != silent-failure ] || return 42
@@ -23,36 +35,30 @@ nvim() {
 }
 export -f nvim
 # 本テストはshellの成否判定だけが対象。graphテストは外側のV-10で実行する。
-node() { return 0; }
+node() { case "$VERIFY_FIXTURE_MODE $*" in "graph1-failure "*shard=1/*|"graph2-failure "*shard=2/*) return 7 ;; esac; return 0; }
 export -f node
-# 偽の nvim で得た green を、実チェックアウトの検証済み記録にしない (R-15)。記録先を一時ファイルへ向ける。
-STAMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/verify-stamp.XXXXXX")
-PROBE="$ROOT/.verify-regression-probe"
-trap 'rm -rf "$STAMP_DIR"; rm -f "$PROBE"' EXIT
-export NVIM_VERIFY_STAMP_FILE="$STAMP_DIR/stamp"
-# 前回が強制終了されて残った probe を先に消す（残ったままだと最初の検査が内容変化と誤判定する）。
-rm -f "$PROBE"
-for VERIFY_FIXTURE_MODE in silent-failure missing-timing valid; do
-  export VERIFY_FIXTURE_MODE
-  rm -f "$NVIM_VERIFY_STAMP_FILE"
+# 1 つの条件で検証スクリプトを回し、出力・終了コード・検証済みの記録を別々に残す (R-15)。
+run_mode() {
   result=0
-  out=$(bash "$ROOT/scripts/verify.sh" 2>&1) || result=$?
-  if [ "$VERIFY_FIXTURE_MODE" = valid ]; then
-    [ "$result" -eq 0 ] || { echo "$out"; exit 1; }
-    grep -q '^tree=[0-9a-f]\{40,\}$' "$NVIM_VERIFY_STAMP_FILE" || { echo "green did not record the verified tree"; echo "$out"; exit 1; }
-  else
-    [ "$result" -ne 0 ] || { echo "false green: $VERIFY_FIXTURE_MODE"; echo "$out"; exit 1; }
-    [ ! -e "$NVIM_VERIFY_STAMP_FILE" ] || { echo "red recorded a verified tree: $VERIFY_FIXTURE_MODE"; exit 1; }
-  fi
+  VERIFY_FIXTURE_MODE=$1 NVIM_VERIFY_STAMP_FILE="$WORK/$1.stamp" bash "$ROOT/scripts/verify.sh" > "$WORK/$1.out" 2>&1 || result=$?
+  echo "$result" > "$WORK/$1.code"
+}
+die() { echo "$1"; cat "$WORK/$2.out"; exit 1; }
+# 裏で回す検査 (V-7・V-10) は、どれか一つの赤でも全体の赤になること。
+for mode in silent-failure missing-timing smoke-failure graph1-failure graph2-failure valid; do run_mode "$mode" & done
+wait
+for mode in silent-failure missing-timing smoke-failure graph1-failure graph2-failure; do
+  [ "$(cat "$WORK/$mode.code")" -ne 0 ] || die "false green: $mode" "$mode"
+  [ ! -e "$WORK/$mode.stamp" ] || die "red recorded a verified tree: $mode" "$mode"
 done
-# 検証中に内容が変わったら、exit 0 でも検証済みの記録を残さない。
-rm -f "$NVIM_VERIFY_STAMP_FILE"
-VERIFY_FIXTURE_MODE=valid
+[ "$(cat "$WORK/valid.code")" -eq 0 ] || die "valid run was not green" valid
+grep -q '^tree=[0-9a-f]\{40,\}$' "$WORK/valid.stamp" || die "green did not record the verified tree" valid
+# 検証中に内容が変わったら、exit 0 でも検証済みの記録を残さない（ほかの条件が終わってから、最後に書き換える）。
 nvim() { : > "$VERIFY_FIXTURE_ROOT/.verify-regression-probe"; case "$*" in *--startuptime*) ;; *) return 0 ;; esac
   while [ "$#" -gt 0 ]; do if [ "$1" = --startuptime ]; then echo '020.000  001.000: --- NVIM STARTED ---' >> "$2"; break; fi; shift; done; return 0; }
 export -f nvim
-out=$(bash "$ROOT/scripts/verify.sh" 2>&1) || { echo "$out"; exit 1; }
-rm -f "$PROBE"
-[ ! -e "$NVIM_VERIFY_STAMP_FILE" ] || { echo "content changed during verify but a verified tree was recorded"; exit 1; }
-case "$out" in *"検証中に作業木が変わりました"*) ;; *) echo "content change during verify was not reported"; echo "$out"; exit 1 ;; esac
-echo 'verify harness: silent failure / missing timing / checkout isolation / stamp conditions passed'
+run_mode changed
+[ "$(cat "$WORK/changed.code")" -eq 0 ] || die "content change alone must not be red" changed
+[ ! -e "$WORK/changed.stamp" ] || die "content changed during verify but a verified tree was recorded" changed
+grep -q "検証中に作業木が変わりました" "$WORK/changed.out" || die "content change during verify was not reported" changed
+echo 'verify harness: silent failure / missing timing / background failure / checkout isolation / stamp conditions passed'

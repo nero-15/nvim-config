@@ -37,6 +37,17 @@ command("ClaudeWorktree", function(opts)
   require("workflow.claude").new_worktree(opts.args)
 end, "新しい worktree を作り、そこで Claude を起動", { nargs = "?" })
 
+-- 差分レビュー: 前回見たところから読み、行への指摘を担当の Claude へ返す
+command("ReviewNew", function(opts)
+  require("workflow.review").open(opts.bang)
+end, "前回見たところからの差分だけを開く (! で直前の範囲をもう一度)", { bang = true })
+command("ReviewNote", function(opts)
+  require("workflow.review").note(opts.line1, opts.line2, opts.args)
+end, "カーソル行・選択範囲に指摘を付ける", { nargs = "*", range = true })
+command("ReviewSend", function(opts)
+  require("workflow.review").send(opts.bang)
+end, "溜めた指摘をその worktree の Claude の入力欄へ渡す (! で直前の指摘も渡し直す)", { bang = true })
+
 -- プレビュー
 command("Preview", call("preview", "open"), "md / html / mermaid / pdf をブラウザ等でプレビュー")
 command("PreviewStop", call("preview", "close"), "ライブプレビューを止める")

@@ -12,14 +12,14 @@ nvim-config の変更が「完了」と言える条件。エージェントが�
 | 記録を見る | `:VerifyLog` / `<Space>vl` | 直前の実行。check/verifyのmode・実行元・コマンド・HEAD・tree ID・時刻・終了コード |
 | 赤を渡す | `:VerifySend` / `<Space>av` | 直前の赤い結果のログの場所と指示を、メインのClaudeの入力欄へ入れる |
 
-未定義のモードは通知して中止し、もう一方のモードで代用しない。各プロジェクトでcheck/verifyの意味が違うため、そのリポジトリの停止条件を読む。**nvim-config自体は検査が短く、`make check` と `make verify` が同じスクリプトを呼ぶ**。速さのためにV-1〜V-3を省かない。
+未定義のモードは通知して中止し、もう一方のモードで代用しない。各プロジェクトでcheck/verifyの意味が違うため、そのリポジトリの停止条件を読む。**nvim-config自体は検査が短く、`make check` と `make verify` が同じスクリプトを呼ぶ**。速くするために検査を省かず、独立な検査を同時に回す（下の「同時に回すもの」）。
 
 ## 停止条件（machine-judged）
 
 | # | 判定 | コマンド | 合格 |
 |---|------|----------|------|
 | V-1 | 起動エラーなし | `nvim --headless "+qa" 2>&1` | exit 0 かつ出力が空 |
-| V-2 | Lua の構文 | init.lua / lua / plugin / after / ftdetect / scripts の全Luaをclean Neovimの`loadfile`で検査 | 全件 exit 0 |
+| V-2 | Lua の構文 | init.lua / lua / plugin / after / ftdetect / scripts の全Luaを `scripts/lua-syntax.lua` が 1 プロセスで検査 | 全件 exit 0 |
 | V-3 | プラグイン読み込み | `nvim --headless "+Lazy! load all" "+qa" 2>&1` | exit 0 かつ出力が空 |
 | V-4 | 起動時間 | `--startuptime` の `NVIM STARTED` を正常起動3回で計測 | 3件揃い最小値が80ms 以下（[R-20](02-requirements.md)） |
 | V-5 | キーマップの衝突 | which-key の `:checkhealth which-key` | 重複の警告なし |
@@ -31,6 +31,13 @@ nvim-config の変更が「完了」と言える条件。エージェントが�
 
 **V-1〜V-4 と V-7〜V-10 は `make verify`（`bash scripts/verify.sh`）1 本で回る。** Neovim の中からは `<Space>vv`。V-10にはNode.jsが必要（setup.shの依存確認対象）。
 V-5・V-6 は人間が `:checkhealth` で確認する。
+
+### 同時に回すもの
+
+- V-1 と V-4 は最初に単独で回す。起動時間は、ほかの検査の負荷で揺れるため。
+- V-7 と V-10 は時間の大半を占めるので、残りの検査の裏で同時に回す。V-10 は `--shard=N/2` で二つに分ける（引数なしは全件）。
+- V-7 の中では、別プロセスの回帰検査を同時に 4 本まで走らせる。1 本の上限は 90 秒で、ハングだけを拾う。混雑で遅いだけの検査を赤にしない。
+- どれか一つでも赤なら全体が赤になる。`scripts/verify-regression.sh` がこれを確かめる。
 
 ### 検証した版の証拠
 
@@ -47,11 +54,12 @@ V-7 は `scripts/claude-clipboard.lua` も別の clean Neovim で実行する。
 
 V-7の追加回帰検査:
 
+- `scripts/review-regression.lua`: 前回見たところからの範囲（未追跡・途中のcommit・記録の消失と破損を含む）、差分画面の左右の判定、指摘が対象のworktreeのClaudeだけに未送信で届くこと、衝突予報がworktreeを変えないこと。固定済みのcodediffを使い、ネットワークからは取得しない。
 - `scripts/workflow-verify.lua`: 実非同期出力・worktree切替・分割ログ・保存失敗・HEAD変化・実行中の内容変化（tree ID）・ログの保存・Claudeへの受け渡し・実行記録。
 - `scripts/agents-regression.lua`: Claudeの起動コマンドとhook定義、通知による状態遷移、並び順・ステータスライン・タブの印、移動と既読、実際のhookスクリプトからNeovimへのRPC（壊れた入力・巨大な入力・不正なslotを含む）。実ClaudeとOSの通知は使わない。
 - `scripts/doc-links-regression.lua`: ファイルリンク切れと孤児の拒否、相対リンク・HTML・コード例の扱い。
 - `scripts/editor-regression.lua`: 同名Mermaidの並列変換・保存失敗・HTML/スキルの一覧・Go lintの実行ファイル判定。外部変換とブラウザはスタブで、実描画は別途目視する。
-- `scripts/verify-regression.sh`: 無出力の異常終了・起動計測欠落を検証スクリプト自身が検出すること。検証済みの記録は green のときだけ書かれ、赤・検証中の内容変化では書かれないこと。
+- `scripts/verify-regression.sh`: 無出力の異常終了・起動計測欠落・裏で回した検査の赤を検証スクリプト自身が検出すること。作業木の写しで行い、実際の作業木は書き換えない。検証済みの記録は green のときだけ書かれ、赤・検証中の内容変化では書かれないこと。
 - `scripts/terminal-tests.sh`: 新規設定ディレクトリ・冪等リンク・Ghostty版判定・既存/未導入プラグイン混在時のlock復元。実プラグインは更新せず、一時Gitリポジトリで確認する。
 - `scripts/ws-regression.sh`: bash/zshで同名プロジェクト・既存セッション再利用・特殊文字パスを確認する。専用の一時tmux socketだけを使い、通常のサーバーは操作しない。サンドボックスでsocket作成が禁止される場合は、実行許可のある環境で検査する。
 

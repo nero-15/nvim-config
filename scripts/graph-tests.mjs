@@ -1,26 +1,42 @@
 // No models, network, or repository mutations: mock workflow runtime + hook input.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, cpSync, existsSync, realpathSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const guard = join(root, "scripts/role-guard.sh");
-let passed = 0;
+// --shard=1/2 は 1 番目から 1 つおき。verify.sh が全 shard を同時に回す（引数なしは全件）
+const [shard, shards] = (process.argv[2]?.match(/^--shard=(\d+)\/(\d+)$/)?.slice(1) ?? [1, 1]).map(Number);
+assert.ok(process.argv.length <= 3 && shard >= 1 && shard <= shards && (process.argv.length === 2 || shards > 1), "usage: graph-tests.mjs [--shard=N/M]");
+let passed = 0, seen = 0;
 function test(name, fn) {
+  if (seen++ % shards !== shard - 1) return Promise.resolve();
   return Promise.resolve().then(fn).then(() => { passed++; console.log("PASS " + name); });
 }
 function invokeGuard(role, command, options = {}) {
-  return spawnSync("/bin/sh", [guard, role], {
-    encoding: "utf8",
-    input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }),
-    ...options,
+  const { input = JSON.stringify({ tool_name: "Bash", tool_input: { command } }), ...rest } = options;
+  return new Promise((resolve, reject) => {
+    const child = spawn("/bin/sh", [guard, role], { stdio: ["pipe", "ignore", "ignore"], ...rest });
+    child.on("error", reject);
+    child.on("close", status => resolve({ status }));
+    child.stdin.on("error", () => {}); // 入力を読まずに拒否する場合の EPIPE。合否は終了コードで見る
+    child.stdin.end(input);
   });
 }
-await test("maker blocks self approval and every push", () => {
-  for (const command of [
+// ガードの判定は互いに独立。プロセス起動が時間の大半なので、4 本ずつ同時に確かめる
+async function eachGuard(role, commands, status) {
+  const queue = [...commands];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (queue.length > 0) {
+      const command = queue.shift();
+      assert.equal((await invokeGuard(role, command)).status, status, command);
+    }
+  }));
+}
+await test("maker blocks self approval and every push", () => eachGuard("maker", [
     "gh pr merge 1", "gh -R org/repo pr merge 1", "gh pr review 1 --approve", "gh pr comment 1 --body hi",
     "git push", "git push origin", "git push origin HEAD", "git push origin main",
     "git push origin +main", "git push origin :main", "git push origin HEAD:refs/heads/main",
@@ -37,39 +53,32 @@ await test("maker blocks self approval and every push", () => {
     "git push origin feature/main-menu && gh pr create --base main",
     "git push --force-with-lease origin codex/graph",
     "git push --force-with-lease=refs/heads/codex/graph:abc origin HEAD:codex/graph",
-  ]) assert.equal(invokeGuard("maker", command).status, 2, command);
-});
-await test("maker can implement, integrate and verify locally", () => {
-  for (const command of [
+  ], 2));
+await test("maker can implement, integrate and verify locally", () => eachGuard("maker", [
     "git status", "git merge origin/main", "git add lua/workflow/spec.lua",
     "make check", "node scripts/graph-tests.mjs",
-  ]) assert.equal(invokeGuard("maker", command).status, 0, command);
-});
-await test("checker permits reading and documented verification", () => {
-  for (const command of [
+  ], 0));
+await test("checker permits reading and documented verification", () => eachGuard("checker", [
     "git status --short", "git -C /tmp show HEAD:docs/00-dna.md",
     "git diff --stat | head -20", "rg -n workflow lua", "cat docs/04-verification.md",
     "make check", "make verify", "make tree-id", "bash scripts/verify.sh",
-  ]) assert.equal(invokeGuard("checker", command).status, 0, command);
-});
-await test("checker blocks writes, arbitrary code and external publication", () => {
-  for (const command of [
+  ], 0));
+await test("checker blocks writes, arbitrary code and external publication", () => eachGuard("checker", [
     "git commit -m test", "git push origin codex/x", "git checkout main",
     "git diff > changed.txt", "git diff --output=changed.txt", "git status 2>/tmp/result",
     "cat docs/tasks.md > docs/copy.md", "sed -i '' s/a/b/ docs/tasks.md", "tee docs/tasks.md",
     "node -e 'process.exit()'", "bash scripts/terminal-restore.lua", "make setup",
     "rg --pre=evil test", "gh issue comment 1 --body test", "env git status",
     "git show $(touch bad)", "cat <<'EOF'\ngit push origin main\nEOF",
-  ]) assert.equal(invokeGuard("checker", command).status, 2, command);
-});
-await test("hook fails closed for malformed input and missing dependency", () => {
+  ], 2));
+await test("hook fails closed for malformed input and missing dependency", async () => {
   for (const input of ["", "{", "null", "[]", "{}", '{"tool_name":"Bash","tool_input":{"command":1}}']) {
-    assert.equal(invokeGuard("maker", "", { input }).status, 2, input);
+    assert.equal((await invokeGuard("maker", "", { input })).status, 2, input);
   }
-  assert.equal(invokeGuard("unknown", "git status").status, 2);
+  assert.equal((await invokeGuard("unknown", "git status")).status, 2);
   const empty = mkdtempSync(join(tmpdir(), "nvim-role-path-"));
   try {
-    assert.equal(invokeGuard("maker", "git status", { env: { PATH: empty } }).status, 2);
+    assert.equal((await invokeGuard("maker", "git status", { env: { PATH: empty } })).status, 2);
   } finally { rmSync(empty, { recursive: true }); }
 });
 await test("role definitions inherit the model and restrict checker tools", () => {
@@ -326,4 +335,4 @@ await test("audit obeys global concurrency bounds in both phases", async () => {
     assert.equal(calls.length, 35);
   }
 });
-console.log(`PASS graph tests: ${passed} groups (mock runtime only; no LLM runs)`);
+console.log(`PASS graph tests: ${passed}/${seen} groups (mock runtime only; no LLM runs)`);

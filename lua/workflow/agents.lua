@@ -19,8 +19,11 @@ M.STATES = {
   idle = { icon = "·", label = "待機", order = 4, hl = "Comment" },
 }
 
--- 状態を変えない通知 (知らせるだけ、または完了後の入力待ち)
-local INFORMATIONAL = { auth_success = true, agent_completed = true }
+-- 状態を変えない通知 (知らせるだけ)。ここに無い種類は「人を呼んでいる」とみなす
+local INFORMATIONAL = {
+  auth_success = true, agent_completed = true, elicitation_complete = true, elicitation_response = true,
+  plugin_notification = true, quota_auto_resume_fired = true,
+}
 
 ---@class workflow.AgentSession
 ---@field slot string "main" または :ClaudeNew の番号
@@ -212,6 +215,10 @@ local function apply(slot, event, payload)
     state = "working"
   elseif event == "Stop" then
     state, message = "done", first_line(data.last_assistant_message)
+  elseif event == "Interrupt" then
+    state = "idle" -- 自分で止めた (Esc)。完了でも判断待ちでもない
+  elseif event == "StopFailure" then
+    state, message = "waiting", first_line(data.last_assistant_message) or first_line(data.error)
   elseif event == "Notification" then
     local kind = data.notification_type
     if kind == "idle_prompt" then

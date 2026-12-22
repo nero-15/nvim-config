@@ -31,11 +31,61 @@ local function tmpdir(files)
   return dir
 end
 
+-- ── 別プロセスの回帰検査 ──
+-- 互いに独立なので、先にまとめて起動し (同時に CHILD_LIMIT 本まで)、下の test() で結果だけを受け取る。
+-- 時間切れは混雑でも起きるので、ハングだけを拾う長さにする (短いと負荷で偽の赤になる)。
+local CHILD_LIMIT, CHILD_TIMEOUT_MS = 4, 90000
+local children = { queue = {}, running = 0, results = {} }
+
+local function pump()
+  while children.running < CHILD_LIMIT and #children.queue > 0 do
+    local job = table.remove(children.queue, 1)
+    children.running = children.running + 1
+    vim.system(job.cmd, { text = true, timeout = CHILD_TIMEOUT_MS }, function(result)
+      children.results[job.key] = result
+      children.running = children.running - 1
+      vim.schedule(pump)
+    end)
+  end
+end
+
+---@param interpreter "nvim"|"bash"|"zsh"
+---@param script string scripts/ の中のファイル名
+local function spawn(interpreter, script)
+  local path = vim.fn.stdpath("config") .. "/scripts/" .. script
+  local cmd = interpreter == "nvim" and { vim.v.progpath, "--clean", "--headless", "-l", path } or { interpreter, path }
+  table.insert(children.queue, { key = interpreter .. " " .. script, cmd = cmd })
+end
+
+local function child_passes(interpreter, script)
+  local key = interpreter .. " " .. script
+  assert(vim.wait(CHILD_TIMEOUT_MS * 2, function() return children.results[key] ~= nil end, 10), "did not finish: " .. key)
+  local result = children.results[key]
+  -- シグナルで落ちた場合は code が 0 のまま signal だけが立つ
+  assert(result.code == 0 and result.signal == 0, string.format("%s (exit %d, signal %d)\n%s%s", key, result.code, result.signal,
+    result.stderr or "", result.stdout or ""))
+end
+
+-- 時間のかかるものから並べる
+spawn("nvim", "review-regression.lua")
+for _, shell in ipairs({ "bash", "zsh" }) do
+  if vim.fn.executable(shell) == 1 then spawn(shell, "ws-regression.sh") end
+end
+spawn("nvim", "workflow-verify.lua")
+spawn("bash", "verify-regression.sh")
+spawn("bash", "terminal-tests.sh")
+spawn("nvim", "agents-regression.lua")
+spawn("nvim", "claude-clipboard.lua")
+spawn("nvim", "doc-links-regression.lua")
+spawn("nvim", "editor-regression.lua")
+pump()
+
 -- ── 独自コマンド (plugin/workflow.lua) ──
 test("user commands exist", function()
   local cmds = vim.api.nvim_get_commands({})
   for _, name in ipairs({ "Check", "Verify", "VerifyLog", "Spec", "Tasks", "Adr", "Plans", "SpecGrep", "Worktrees",
-    "ClaudeNew", "ClaudeSessions", "ClaudeNext", "ClaudeWorktree", "VerifySend", "Preview", "PreviewStop" }) do
+    "ClaudeNew", "ClaudeSessions", "ClaudeNext", "ClaudeWorktree", "VerifySend", "Preview", "PreviewStop",
+    "ReviewNew", "ReviewNote", "ReviewSend" }) do
     assert(cmds[name], "missing :" .. name)
   end
 end)
@@ -266,7 +316,7 @@ test("explorer shows dotfiles normally and ignored files dimmed", function()
 end)
 
 test("leader keymaps are registered", function()
-  local want = { " ss", " st", " vc", " vv", " gw", " gd", " ac", " an", " aw", " aW", " av", " mp", " ff", " e", " u", " rr" }
+  local want = { " ss", " st", " vc", " vv", " gw", " gd", " gn", " gc", " gC", " ac", " an", " aw", " aW", " av", " mp", " ff", " e", " u", " rr" }
   local have = {}
   for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
     have[m.lhs:gsub("<Space>", " ")] = true
@@ -290,9 +340,7 @@ end)
 
 -- ── Claude のコピー (R-09) ──
 test("Claude clipboard does not leak Base64 into terminal", function()
-  local result = vim.system({ vim.v.progpath, "--clean", "--headless", "-l",
-    vim.fn.stdpath("config") .. "/scripts/claude-clipboard.lua" }, { text = true }):wait(15000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("nvim", "claude-clipboard.lua")
 end)
 
 -- 実構成 (snacks のターミナル・lualine) で、起動した Claude と hook の状態が結び付く
@@ -338,49 +386,42 @@ test("agents: launched sessions join their hook state in the real config", funct
 end)
 
 test("agents: Claude hook signals drive state, attention and focus", function()
-  local result = vim.system({ vim.v.progpath, "--clean", "--headless", "-l",
-    vim.fn.stdpath("config") .. "/scripts/agents-regression.lua" }, { text = true }):wait(20000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("nvim", "agents-regression.lua")
 end)
 
--- ── 結果 ──
+test("review range, comments and conflict forecast", function()
+  child_passes("nvim", "review-regression.lua")
+end)
+
 test("editor workflow regressions", function()
-  local result = vim.system({ vim.v.progpath, "--clean", "--headless", "-l",
-    vim.fn.stdpath("config") .. "/scripts/editor-regression.lua" }, { text = true }):wait(15000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("nvim", "editor-regression.lua")
 end)
 
 test("Verify keeps diagnostics and evidence in the originating worktree", function()
-  local result = vim.system({ vim.v.progpath, "--clean", "--headless", "-l",
-    vim.fn.stdpath("config") .. "/scripts/workflow-verify.lua" }, { text = true }):wait(15000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("nvim", "workflow-verify.lua")
 end)
 
 test("verification harness rejects false green", function()
-  local result = vim.system({ "bash", vim.fn.stdpath("config") .. "/scripts/verify-regression.sh" }, { text = true }):wait(15000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("bash", "verify-regression.sh")
 end)
 
 test("setup preserves links and restores pinned plugins", function()
-  local result = vim.system({ "bash", vim.fn.stdpath("config") .. "/scripts/terminal-tests.sh" }, { text = true }):wait(30000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("bash", "terminal-tests.sh")
 end)
 
 test("ws isolates projects and preserves existing sessions", function()
   for _, shell in ipairs({ "bash", "zsh" }) do
     if vim.fn.executable(shell) == 1 then
-      local result = vim.system({ shell, vim.fn.stdpath("config") .. "/scripts/ws-regression.sh" }, { text = true }):wait(15000)
-      assert(result.code == 0, shell .. ": " .. (result.stderr or "") .. (result.stdout or ""))
+      child_passes(shell, "ws-regression.sh")
     end
   end
 end)
 
 test("documentation gate rejects missing and unreachable documents", function()
-  local result = vim.system({ vim.v.progpath, "--clean", "--headless", "-l",
-    vim.fn.stdpath("config") .. "/scripts/doc-links-regression.lua" }, { text = true }):wait(10000)
-  assert(result.code == 0, (result.stderr or "") .. (result.stdout or ""))
+  child_passes("nvim", "doc-links-regression.lua")
 end)
 
+-- ── 結果 ──
 local total = results.passed + #results.failed
 io.write(string.format("smoke: %d/%d passed\n", results.passed, total))
 for _, f in ipairs(results.failed) do

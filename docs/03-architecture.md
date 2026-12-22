@@ -32,7 +32,7 @@ flowchart TD
 ├── init.lua
 ├── lua/config/             # options / keymaps / autocmds / parsers / indent
 ├── lua/plugins/            # lazy.nvim のプラグイン定義（ドメインごと。下表）
-├── lua/workflow/           # 独自コマンドの実装（verify / worktree / spec / claude / agents / preview / lesson / tabline）
+├── lua/workflow/           # 独自コマンドの実装（verify / review / worktree / conflicts / spec / claude / agents / preview / lesson / tabline）
 ├── scripts/                # verify・回帰検査・役割guard・版ID・Claudeのhook・文書リンク検査
 ├── Makefile                # check / verify / tree-id / doc-links-check の入口
 ├── ghostty/config          # Ghostty の設定（setup.sh がリンク）
@@ -58,7 +58,7 @@ flowchart TD
 | `navigation.lua` | oil・flash・harpoon・セッション・servery | R-10, R-12 |
 | `coding.lua` | 補完・テキストオブジェクト・編集の増幅 | R-12 |
 | `lsp.lua` / `treesitter.lua` / `formatting.lua` / `linting.lua` | 言語サポート | — |
-| `git.lua` | hunk・差分レビュー・worktree | R-05, R-07 |
+| `git.lua` | hunk・差分レビュー・worktree | R-05, R-07, R-18 |
 | `ai.lua` | Claude Code | R-09, R-14 |
 | `markdown.lua` | 整形表示・ブラウザプレビュー | R-01〜R-03 |
 | `spec.lua` / `quickfix.lua` | 外部メモリ・停止条件・一括置換 | R-04, R-06 |
@@ -70,7 +70,8 @@ flowchart TD
 |----------|------|------|
 | `:Check` `:Verify` `:VerifyLog` `:VerifySend` | `verify.lua` | R-06, R-15 |
 | `:Spec` `:Tasks` `:Plans` `:Adr` `:SpecGrep` | `spec.lua` | R-04 |
-| `:Worktrees` | `worktree.lua` | R-05, R-07 |
+| `:ReviewNew` `:ReviewNote` `:ReviewSend` | `review.lua` | R-18 |
+| `:Worktrees` | `worktree.lua`（衝突予報は `conflicts.lua`） | R-05, R-07, R-19 |
 | `:ClaudeNew` `:ClaudeWorktree` `:ClaudeSessions` | `claude.lua` | R-09, R-14 |
 | `:ClaudeNext`（状態の集約・表示・移動） | `agents.lua` | R-14 |
 | `:Preview` `:PreviewStop` | `preview.lua` | R-02, R-03 |
@@ -88,10 +89,13 @@ flowchart LR
   subgraph Neovim
     C[claude.lua<br/>起動コマンド] --> A[agents.lua<br/>状態・表示・移動]
     V[verify.lua<br/>Check / Verify]
+    R[review.lua<br/>続きの差分・指摘]
   end
   C -- "--settings claude-hooks.json" --> H[Claude Code]
   H -- "hook: agent-signal.sh<br/>nvim --server $NVIM" --> A
   V -- "tree-id.sh<br/>開始時・終了時" --> T[(tree ID)]
+  R -- "見た位置" --> T
+  R -- "その worktree の Claude へ指摘<br/>Space gC" --> H
   V -- "赤いログの場所<br/>Space av" --> H
   S[.claude/settings.json] -- "agent-gate.sh<br/>start / stop" --> H
   M[make check<br/>verify.sh] -- "green のとき" --> ST[(.git/nvim-verify-stamp)]
@@ -100,7 +104,7 @@ flowchart LR
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/tree-id.sh` | 作業木の内容の ID。`make tree-id`、`verify.sh`、`verify.lua`、`agent-gate.sh` が使う |
+| `scripts/tree-id.sh` | 作業木の内容の ID。`make tree-id`、`verify.sh`、`verify.lua`、`review.lua`、`conflicts.lua`、`agent-gate.sh` が使う |
 | `scripts/verify.sh` | 停止条件。green で検証中に内容が変わらなかったときだけ `.git/nvim-verify-stamp` を書く |
 | `scripts/agent-gate.sh` | このリポジトリの SessionStart / Stop hook。開始時の基準は worktree ごとの `.git/…/nvim-sessions/` |
 | `scripts/claude-hooks.json` | Neovim から起動した Claude にだけ足す hook 定義（`--settings`） |
@@ -110,6 +114,10 @@ flowchart LR
 `claude.lua` は同梱スクリプトを `stdpath("config")` ではなく読み込まれた Lua と同じチェックアウトから解決する（`project.CONFIG`）。worktree の設定を検証しても、別の版のスクリプトを取り違えない。
 
 `verify.lua` は Check / Verify の明示定義を選び、root・mode・コマンド・開始終了時刻・HEAD・tree ID・終了コードを保持する。両モードは同時には実行しない。記録は scratch buffer に表示し、同じ内容を `stdpath("state")/verify/` に保存する（プロジェクトと mode ごとに直前の 1 件）。引き継ぎに必要な証拠は、成果物とともに別途記録する。
+
+Claude の入力欄へ文章を入れる処理は `claude.lua` の `insert()` 一つだけで、`:VerifySend` と `:ReviewSend` が使う。制御文字を落とし、貼り付けとして渡すので、勝手に送信されない。
+
+`review.lua` は「見た位置」（tree ID）を `stdpath("state")/review/` に worktree ごとに保存する。差分は tree どうしで比べるため読み取り専用で、stage は `<leader>gd` で行う。`conflicts.lua` は `git merge-tree` で内容を仮に合わせるだけで、作業木・index・ブランチを変えない。
 
 ### 特殊ディレクトリの使い分け
 

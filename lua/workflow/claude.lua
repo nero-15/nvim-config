@@ -181,20 +181,28 @@ function M.pick()
   })
 end
 
---- メインの Claude の入力欄へ文章を入れる (送信はしない。人が読んで舵を切ってから Enter)
+--- Claude の入力欄へ文章を入れる (送信はしない。人が読んで舵を切ってから Enter)
 ---@param text string
+---@param slot? string 渡す相手。省略するとメイン
 ---@return boolean
-function M.insert(text)
-  local ok, terminal = pcall(require, "claudecode.terminal")
-  if not ok or type(terminal.send_to_terminal) ~= "function" then
-    vim.notify("claudecode.nvim を読み込めません", vim.log.levels.ERROR)
+function M.insert(text, slot)
+  local agents = require("workflow.agents")
+  slot = slot or "main"
+  local buf = agents.buf(slot)
+  local job = buf and vim.b[buf].terminal_job_id
+  if not job then
+    vim.notify(slot == "main" and "メインの Claude が起動していません (<leader>ac で開いてから再実行)"
+      or ("Claude #" .. slot .. " の画面が見つかりません"), vim.log.levels.WARN)
     return false
   end
-  if not terminal.get_active_terminal_bufnr() then
-    vim.notify("メインの Claude が起動していません (<leader>ac で開いてから再実行)", vim.log.levels.WARN)
+  -- 制御文字は落とす: CR は Enter (= 送信)、ESC は貼り付けの終端になりうる。改行を含むので bracketed paste で囲む
+  local clean = text:gsub("\r\n?", "\n"):gsub("[%z\1-\8\11-\31\127]", "")
+  if not pcall(vim.api.nvim_chan_send, job, "\27[200~" .. clean .. "\27[201~") then
+    vim.notify("Claude へ送れませんでした (終了している可能性があります)", vim.log.levels.ERROR)
     return false
   end
-  return terminal.send_to_terminal(text, { submit = false, focus = true }) == true
+  agents.focus(slot, true)
+  return true
 end
 
 return M

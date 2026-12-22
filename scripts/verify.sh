@@ -27,6 +27,7 @@ FAILED=0
 # 検証した版 (R-15)。HEAD は未コミット変更を区別しないため、作業木の内容を tree ID で記録する。
 tree_id() { sh "$ROOT/scripts/tree-id.sh" "$ROOT" 2>/dev/null; }
 TREE_BEFORE=$(tree_id)
+STARTED=$SECONDS
 
 pass() { echo "  ✓ $1"; }
 fail() { echo "  ✗ $1"; FAILED=1; }
@@ -37,22 +38,6 @@ echo "=== nvim-config verify ==="
 out=$(nvim --headless "+qa" 2>&1)
 code=$?
 [ "$code" -eq 0 ] && [ -z "$out" ] && pass "V-1 起動エラーなし" || { fail "V-1 起動失敗 (exit $code):"; echo "$out"; }
-
-# V-2: 全 Lua ファイルの構文
-syntax_errors=""
-while IFS= read -r f; do
-  err=$(nvim --headless --clean -l /dev/stdin "$f" 2>&1 <<'LUA'
-local ok, err = loadfile(arg[1])
-if not ok then io.stderr:write(err .. "\n") os.exit(1) end
-LUA
-  ) || syntax_errors+="$err"$'\n'
-done < <(find init.lua lua plugin after ftdetect scripts -name '*.lua' -type f)
-[ -z "$syntax_errors" ] && pass "V-2 Lua 構文" || { fail "V-2 構文エラー:"; echo "$syntax_errors"; }
-
-# V-3: 全プラグインを読み込んでもエラーが出ない
-out=$(nvim --headless "+Lazy! load all" "+qa" 2>&1)
-code=$?
-[ "$code" -eq 0 ] && [ -z "$out" ] && pass "V-3 全プラグイン読み込み" || { fail "V-3 読み込み失敗 (exit $code):"; echo "$out"; }
 
 # V-4: 起動時間
 log="$VERIFY_DIR/startup.log"
@@ -69,11 +54,24 @@ else
   fail "V-4 起動計測失敗または予算超過 (${ms:-計測なし}ms / ${count} samples)"
 fi
 
-# V-7: スモークテスト (独自コマンド・特殊ディレクトリ・キーマップ)
-out=$(nvim --headless -c "luafile scripts/smoke.lua" 2>&1)
+# V-7 と V-10 は時間の大半を占め、互いに独立なので同時に回す。結果は下でまとめて受け取る。
+# 起動時間 (V-4) はほかの検査の負荷で揺れるため、これより先に単独で測ってある。
+nvim --headless -c "luafile scripts/smoke.lua" > "$VERIFY_DIR/smoke.out" 2>&1 &
+smoke_pid=$!
+node scripts/graph-tests.mjs --shard=1/2 > "$VERIFY_DIR/graph1.out" 2>&1 &
+graph1_pid=$!
+node scripts/graph-tests.mjs --shard=2/2 > "$VERIFY_DIR/graph2.out" 2>&1 &
+graph2_pid=$!
+
+# V-2: 全 Lua ファイルの構文（1 プロセスで全件を読む。ファイルごとに起動しない）
+out=$(find init.lua lua plugin after ftdetect scripts -name '*.lua' -type f -print0 | xargs -0 nvim --headless --clean -l scripts/lua-syntax.lua 2>&1)
 code=$?
-echo "$out" | sed 's/^/  /'
-[ $code -eq 0 ] && pass "V-7 スモークテスト" || fail "V-7 スモークテスト"
+[ "$code" -eq 0 ] && pass "V-2 Lua 構文" || { fail "V-2 構文エラー (exit $code):"; echo "$out"; }
+
+# V-3: 全プラグインを読み込んでもエラーが出ない
+out=$(nvim --headless "+Lazy! load all" "+qa" 2>&1)
+code=$?
+[ "$code" -eq 0 ] && [ -z "$out" ] && pass "V-3 全プラグイン読み込み" || { fail "V-3 読み込み失敗 (exit $code):"; echo "$out"; }
 
 # V-8: シェル関数 (aliases.sh)。ws は同名ディレクトリでも別セッションにする (#6)
 tmp="$VERIFY_DIR/ws-dry-run"
@@ -95,11 +93,18 @@ code=$?
 echo "$out" | sed 's/^/  /'
 [ "$code" -eq 0 ] && pass "V-9 docs のリンクと到達性" || fail "V-9 docs のリンクと到達性"
 
-# V-10: Claude用役割ガード・保存auditの制御フロー（LLM実行なし）。
-out=$(node scripts/graph-tests.mjs 2>&1)
+# V-7: スモークテスト (独自コマンド・特殊ディレクトリ・キーマップ)
+wait "$smoke_pid"
 code=$?
-echo "$out" | sed 's/^/  /'
-[ "$code" -eq 0 ] && pass "V-10 実行グラフの境界" || fail "V-10 実行グラフの境界"
+sed 's/^/  /' "$VERIFY_DIR/smoke.out"
+[ "$code" -eq 0 ] && pass "V-7 スモークテスト" || fail "V-7 スモークテスト (exit $code)"
+
+# V-10: Claude用役割ガード・保存auditの制御フロー（LLM実行なし）。
+wait "$graph1_pid"
+code=$?
+wait "$graph2_pid" || code=$?
+cat "$VERIFY_DIR/graph1.out" "$VERIFY_DIR/graph2.out" | sed 's/^/  /'
+[ "$code" -eq 0 ] && pass "V-10 実行グラフの境界" || fail "V-10 実行グラフの境界 (exit $code)"
 
 # 証拠: どの内容を検証したか。開始時と終了時で内容が同じときだけ green を記録する。
 TREE_AFTER=$(tree_id)
@@ -116,8 +121,8 @@ else
   fi
 fi
 if [ $FAILED -eq 0 ]; then
-  echo "green ✓"
+  echo "green ✓ ($((SECONDS - STARTED))s)"
 else
-  echo "red ✗"
+  echo "red ✗ ($((SECONDS - STARTED))s)"
 fi
 exit $FAILED

@@ -2,6 +2,7 @@
 -- Git: エージェントの変更をレビューする (R-07)
 --   hunk 単位    → gitsigns (]h [h / <leader>gh*)
 --   全体・worktree → codediff (<leader>gd / :Worktrees の <C-d>)
+--   前回の続き・指摘 → <leader>gn / gc / gC (lua/workflow/review.lua, R-18)
 --   コミット操作  → lazygit (<leader>gg) / fugitive (:G)
 -- ==========================================================
 
@@ -76,6 +77,10 @@ return {
     "folke/snacks.nvim",
     keys = {
       { "<leader>gw", "<cmd>Worktrees<CR>", desc = "Worktrees (open / diff / claude)" },
+      { "<leader>gn", "<cmd>ReviewNew<CR>", desc = "Review new changes (前回見たところから)" },
+      { "<leader>gc", "<cmd>ReviewNote<CR>", desc = "Comment on this line (指摘を溜める)" },
+      { "<leader>gc", ":ReviewNote<CR>", mode = "x", desc = "Comment on selection (指摘を溜める)", silent = true },
+      { "<leader>gC", "<cmd>ReviewSend<CR>", desc = "Send comments to this worktree's Claude" },
     },
   },
 }

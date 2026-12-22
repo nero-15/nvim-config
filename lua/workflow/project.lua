@@ -56,6 +56,17 @@ function M.git(args, cwd)
   return vim.split(vim.trim(result.stdout or ""), "\n", { trimempty = true })
 end
 
+M.TREE_ID = M.CONFIG .. "/scripts/tree-id.sh"
+
+--- 作業木の内容の ID (未コミット・未追跡を含む)。git の外や失敗時は nil (R-15)
+---@param root string
+---@return string|nil
+function M.tree_id(root)
+  local ok, result = pcall(function() return vim.system({ "sh", M.TREE_ID, root }, { text = true }):wait() end)
+  local tree = ok and result.code == 0 and vim.trim(result.stdout or "") or ""
+  return tree:match("^%x+$")
+end
+
 --- 既定ブランチ (origin/HEAD → main → master の順で探す)
 ---@param cwd string
 ---@return string
